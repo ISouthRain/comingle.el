@@ -212,9 +212,9 @@ More used internally for control flow.")
   (auth-source-pick-first-password :host "codeium.com" :user "apikey"))
 
 (comingle-def comingle/metadata/api_key (_api state)
-             (if-let ((api-key (let ((key (or (comingle-state-last-api-key state)
-                                              (comingle-get-saved-api-key))))
-                                 (when (and key (> (length key) 0)) key))))
+             (if-let* ((api-key (let ((key (or (comingle-state-last-api-key state)
+                                               (comingle-get-saved-api-key))))
+                                  (when (and key (> (length key) 0)) key))))
                  (setq comingle/metadata/api_key api-key)
                (setq comingle/metadata/api_key
                      (lambda (_api state)
@@ -583,18 +583,17 @@ If you set `comingle-port', it will be used instead and no process will be creat
             (substring s 20 32))))
 
 (defvar comingle-last-auth-url nil)
+(defvar comingle-chat-url nil)
 
-(defvar comingle-overlay nil
+(defvar-local comingle-overlay nil
   "The active comingle completion overlay.")
-(defvar comingle-keymap-overlay nil
-  "Keymap completions for comingle overlay.")
-(defvar comingle-current-completions nil
+(defvar-local comingle-current-completions nil
   "A list of the current completion strings.")
-(defvar comingle-current-completion-metadata nil
+(defvar-local comingle-current-completion-metadata nil
   "A list of metadata for the current completions.")
-(defvar comingle-current-completion-index 0
+(defvar-local comingle-current-completion-index 0
   "The index of the currently displayed completion in `comingle-current-completions`.")
-(defvar comingle-completion-info nil
+(defvar-local comingle-completion-info nil
   "Info about the current completion context (range, etc.).")
 
 (defface comingle-ghost-text-face
@@ -632,14 +631,24 @@ If you set `comingle-port', it will be used instead and no process will be creat
             (with-local-quit
               (apply func args)))))
 
+(defvar-local comingle--post-command-timer nil)
+
+(defun comingle-cancel-post-command-timer ()
+  "Cancel the pending completion timer for the current buffer."
+  (when (timerp comingle--post-command-timer)
+    (cancel-timer comingle--post-command-timer)
+    (setq comingle--post-command-timer nil)))
+
 (defun comingle-run-with-timer (state secs func &rest args)
     (unless (comingle-state-alive-tracker state)
         (error "comingle-state is not alive! %s" state))
     (unless (numberp secs)
         (if (eq secs 'default)
             (setq secs (comingle-get-config 'comingle-delay nil state))))
-    (run-with-timer secs nil #'comingle-defer-until-no-input
-        state (comingle-state-alive-tracker state) func args))
+    (comingle-cancel-post-command-timer)
+    (setq comingle--post-command-timer
+          (run-with-timer secs nil #'comingle-defer-until-no-input
+                          state (comingle-state-alive-tracker state) func args)))
 ;; (defun comingle-run-with-timer-with-tracker (state tracker secs func &rest args)
 ;; 	(when (eq tracker (comingle-state-alive-tracker state))
 ;; 		(apply #'comingle-run-with-timer state secs func args)))
@@ -746,7 +755,7 @@ If you set `comingle-port', it will be used instead and no process will be creat
                                         (alist-get 'message parsed)
                                         parsed)
                                     parsed))))
-                    (when-let
+                    (when-let*
                         ((message-str
                              (and (listp parsed)
                                  (or
@@ -760,7 +769,7 @@ If you set `comingle-port', it will be used instead and no process will be creat
     "print str on its own line in *comingle-log*, returns a callback function
 that can add to that line."
     (let ((modeline-callback (when mode-line-str (comingle-log-mode-line state mode-line-str mode-line-ttl))))
-        (when-let ((buf (comingle-get-config 'comingle-log-buffer nil state)))
+        (when-let* ((buf (comingle-get-config 'comingle-log-buffer nil state)))
             (with-current-buffer buf
                 (let ((inhibit-read-only t)
                          time-beg-marker time-end-marker insert-marker
@@ -855,7 +864,7 @@ that can add to that line."
                             (when (comingle-get-config 'comingle-mode-line-enable api state)
                                 (symbol-name api))
                             (comingle-get-config 'comingle-mode-line-keep-time api state))))
-                (when-let
+                (when-let*
                     (
                         (url-buf
                             (url-retrieve url #'comingle-request-callback
@@ -918,7 +927,7 @@ If `comingle-api-enabled' returns nil, does nothing.
              (not (comingle-get-config 'comingle-directory nil state))
              (not (comingle-state-proc state)))
             (setf (comingle-state-port state) nil)
-            (when-let ((dir (comingle-state-manager-directory state)))
+            (when-let* ((dir (comingle-state-manager-directory state)))
                 (delete-directory dir t)
                 (setf (comingle-state-manager-directory state) nil))
             (comingle-create-process state)
@@ -949,7 +958,7 @@ If `comingle-api-enabled' returns nil, does nothing.
                     (browse-url authurl)
                     (comingle-request 'GetAuthToken state nil
                                     (lambda (res)
-                                    (if-let ((token (and (listp res) (alist-get 'authToken res))))
+                                    (if-let* ((token (and (listp res) (alist-get 'authToken res))))
                                         (setf (comingle-state-last-auth-token state) token)
                                         (error "Cannot get auth_token from res"))
                                     (comingle-background-process-schedule state)))
@@ -964,7 +973,7 @@ If `comingle-api-enabled' returns nil, does nothing.
              (not (comingle-get-config 'comingle/metadata/api_key 'GetCompletions state)))
             (comingle-request 'RegisterUser state nil
                 (lambda (res)
-                    (if-let ((key (and (listp res) (alist-get 'api_key res))))
+                    (if-let* ((key (and (listp res) (alist-get 'api_key res))))
                         (progn
                             (when (y-or-n-p "save comingle/metadata/api_key using customize?")
                                 (customize-save-variable 'comingle/metadata/api_key key))
@@ -1024,10 +1033,10 @@ If `comingle-api-enabled' returns nil, does nothing.
     (interactive)
     (setq state (or state comingle-state))
     (setf (comingle-state-alive-tracker state) nil)
-    (when-let ((proc (comingle-state-proc state)))
+    (when-let* ((proc (comingle-state-proc state)))
         (delete-process proc)
         (setf (comingle-state-proc state) nil))
-    (when-let ((dir (comingle-state-manager-directory state)))
+    (when-let* ((dir (comingle-state-manager-directory state)))
         (delete-directory dir t)
         (setf (comingle-state-manager-directory state) nil))
     (setf (comingle-state-port state) nil)
@@ -1195,19 +1204,12 @@ If `comingle-api-enabled' returns nil, does nothing.
   (interactive)
   (when comingle-overlay
     (delete-overlay comingle-overlay)
-    (delete-overlay comingle-keymap-overlay)
     (setq comingle-overlay nil))
+  (setq comingle-overlay-map-active nil)
   (setq comingle-current-completions nil
         comingle-current-completion-metadata nil
         comingle-current-completion-index 0
         comingle-completion-info nil))
-
-(defun comingle-get-keymap-overlay ()
-  (unless (overlayp comingle-keymap-overlay)
-    (setq comingle-keymap-overlay (make-overlay 1 1 nil nil t))
-    (overlay-put comingle-keymap-overlay 'keymap comingle-keymap)
-    (overlay-put comingle-keymap-overlay 'priority 101))
-  comingle-keymap-overlay)
 
 (defun comingle-show-completion (&optional index)
   "Show the comingle completion at INDEX."
@@ -1215,6 +1217,7 @@ If `comingle-api-enabled' returns nil, does nothing.
     (when comingle-overlay
       (delete-overlay comingle-overlay)
       (setq comingle-overlay nil))
+    (setq comingle-overlay-map-active nil)
     (setq comingle-current-completion-index
           (mod (or index comingle-current-completion-index)
                (length comingle-current-completions)))
@@ -1227,10 +1230,10 @@ If `comingle-api-enabled' returns nil, does nothing.
         (let ((suffix (substring completion-text (length prefix))))
           (when (> (length suffix) 0)
             (setq comingle-overlay (make-overlay end end))
-            (overlay-put comingle-overlay 'keymap (comingle-get-keymap-overlay))
             (overlay-put comingle-overlay 'after-string
                          (propertize suffix 'face 'comingle-ghost-text-face))
-            (overlay-put comingle-overlay 'comingle t)))))))
+            (overlay-put comingle-overlay 'comingle t)
+            (setq comingle-overlay-map-active t)))))))
 
 (defun comingle-handle-completion-response (req res buffer point-before-request)
   "Callback for handling completion responses from comingle server."
@@ -1325,7 +1328,7 @@ If `comingle-api-enabled' returns nil, does nothing.
   (interactive)
   (comingle--accept-partial
    (lambda (text)
-     (if (string-match "\\`\\s-*\\S+" text)
+     (if (string-match "\\`\\s-*\\S-" text)
          (cons (match-string 0 text) (substring text (match-end 0)))
        ;; If no character found (e.g., only whitespace), accept that whitespace.
        (if (string-match "\\`\\s-+\\'" text)
@@ -1356,16 +1359,87 @@ If `comingle-api-enabled' returns nil, does nothing.
   (when comingle-current-completions
     (comingle-show-completion (1- comingle-current-completion-index))))
 
-(defconst comingle-keymap (make-sparse-keymap)
-  "Keymap for Comingle completion overlay.")
+(defun comingle-completion-active-p ()
+  "Return non-nil when the current buffer displays a comingle completion."
+  (and (overlayp comingle-overlay)
+       (eq (overlay-buffer comingle-overlay) (current-buffer))))
+
+(defvar comingle-mode-map
+  (let ((map (make-sparse-keymap)))
+    map)
+  "Keymap for `comingle-mode`.
+
+The map is intentionally empty by default so the mode does not
+override existing bindings unless the user opts in.")
+
+(defvar comingle-keymap comingle-mode-map
+  "Backward-compatible alias for `comingle-mode-map`.")
+
+(defvar comingle-overlay-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "<tab>") #'comingle-accept-completion)
+    (define-key map (kbd "C-g") #'comingle-clear-completion)
+    map)
+  "Keymap enabled only while a comingle completion overlay is visible.
+
+Customize this by mutating the keymap directly, for example with
+`define-key' or `keymap-set'.")
+
+(defvar comingle-overlay-keymap comingle-overlay-map
+  "Backward-compatible alias for `comingle-overlay-map`.")
+
+(defvar-local comingle-overlay-map-active nil
+  "Non-nil means `comingle-overlay-map' should be active in this buffer.")
+
+(defvar comingle-overlay-emulation-alist nil
+  "Emulation keymap alist used to activate `comingle-overlay-map'.")
+
+(defun comingle-refresh-overlay-emulation-alist ()
+  "Refresh `comingle-overlay-emulation-alist' from `comingle-overlay-map'."
+  (setq comingle-overlay-keymap comingle-overlay-map)
+  (setq comingle-overlay-emulation-alist
+        `((comingle-overlay-map-active . ,comingle-overlay-map))))
+
+(comingle-refresh-overlay-emulation-alist)
+
+(defconst comingle-post-command-trigger-commands
+  '(self-insert-command
+    newline
+    newline-and-indent
+    electric-newline-and-maybe-indent)
+  "Commands that should trigger a deferred comingle completion request.")
+
+(defun comingle-install-overlay-keymap ()
+  "Install the overlay-only emulation keymap in the current buffer."
+  (comingle-refresh-overlay-emulation-alist)
+  (unless (memq 'comingle-overlay-emulation-alist emulation-mode-map-alists)
+    (setq-local emulation-mode-map-alists
+                (cons 'comingle-overlay-emulation-alist
+                      emulation-mode-map-alists))))
+
+(defun comingle-uninstall-overlay-keymap ()
+  "Remove the overlay-only emulation keymap from the current buffer."
+  (setq comingle-overlay-map-active nil)
+  (setq emulation-mode-map-alists
+        (delq 'comingle-overlay-emulation-alist emulation-mode-map-alists)))
+
+(defun comingle-initialize-buffer-state ()
+  "Initialize buffer-local completion state for `comingle-mode`."
+  (setq-local comingle-overlay nil
+              comingle-current-completions nil
+              comingle-current-completion-metadata nil
+              comingle-current-completion-index 0
+              comingle-completion-info nil
+              comingle--post-command-timer nil
+              comingle-overlay-map-active nil)
+  (comingle-install-overlay-keymap))
 
 (defun comingle-post-command-hook ()
   "Hook for `post-command-hook` to trigger completions."
   (when (and comingle-auto-complete
              (not (minibufferp))
-             (member this-command '(self-insert-command newline)))
-    (unless (and comingle-overlay
-                 (overlay-buffer comingle-overlay))
+             (memq this-command comingle-post-command-trigger-commands))
+    (unless (comingle-completion-active-p)
       (comingle-run-with-timer
        comingle-state
        (comingle-get-config 'comingle-auto-complete-delay nil comingle-state)
@@ -1373,8 +1447,9 @@ If `comingle-api-enabled' returns nil, does nothing.
 
 (defun comingle-pre-command-hook ()
   "Hook for `pre-command-hook` to clear completions."
-  (when (and comingle-overlay (overlay-buffer comingle-overlay))
+  (when (comingle-completion-active-p)
     (unless (memq this-command '(comingle-accept-completion
+                                 comingle-accept-completion-character
                                  comingle-accept-completion-word
                                  comingle-accept-completion-line
                                  comingle-next-completion
@@ -1388,15 +1463,18 @@ If `comingle-api-enabled' returns nil, does nothing.
   "Toggle comingle's in-buffer completion UI."
   :init-value nil
   :lighter " comingle"
-  :keymap comingle-keymap
+  :keymap comingle-mode-map
   (if comingle-mode
       (progn
+        (comingle-initialize-buffer-state)
         (add-hook 'post-command-hook #'comingle-post-command-hook nil t)
         (add-hook 'pre-command-hook #'comingle-pre-command-hook nil t)
         (unless (comingle-state-alive-tracker comingle-state)
           (comingle-init)))
     (remove-hook 'post-command-hook #'comingle-post-command-hook t)
     (remove-hook 'pre-command-hook #'comingle-pre-command-hook t)
+    (comingle-uninstall-overlay-keymap)
+    (comingle-cancel-post-command-timer)
     (comingle-clear-completion)))
 
 ;;;###autoload
